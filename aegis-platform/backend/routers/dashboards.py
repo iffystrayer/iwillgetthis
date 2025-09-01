@@ -1,8 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-from sqlalchemy import func, desc
+from sqlalchemy import func, desc, case
 from typing import Dict, List, Any
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from database import get_db
 from models.user import User
@@ -52,7 +52,7 @@ async def get_dashboard_overview(
     
     overdue_tasks = db.query(func.count(Task.id)).filter(
         Task.is_active == True,
-        Task.due_date < datetime.utcnow(),
+        Task.due_date < func.now(),
         Task.status.in_([TaskStatus.OPEN, TaskStatus.IN_PROGRESS])
     ).scalar()
     
@@ -102,13 +102,11 @@ async def get_ciso_dashboard(
     """Get CISO cockpit dashboard with executive-level insights."""
     
     # Risk posture trend (last 6 months)
-    six_months_ago = datetime.utcnow() - timedelta(days=180)
-    
     risk_trend = db.query(
         func.date_trunc('month', Risk.created_at).label('month'),
         func.count(Risk.id).label('count')
     ).filter(
-        Risk.created_at >= six_months_ago,
+        Risk.created_at >= (func.now() - timedelta(days=180)),
         Risk.is_active == True
     ).group_by(func.date_trunc('month', Risk.created_at)).all()
     
@@ -128,27 +126,25 @@ async def get_ciso_dashboard(
     ).order_by(desc(Risk.inherent_risk_score)).limit(10).all()
     
     # Compliance maturity by framework
+    frameworks_maturity_query = db.query(
+        Framework.name,
+        func.count(AssessmentControl.id).label('total_controls'),
+        func.count(case((AssessmentControl.implementation_status == ControlImplementationStatus.IMPLEMENTED, 1))).label('implemented_controls')
+    ).join(Assessment, Assessment.framework_id == Framework.id)\
+     .join(AssessmentControl, AssessmentControl.assessment_id == Assessment.id)\
+     .filter(Framework.is_active == True)\
+     .filter(Assessment.status == AssessmentStatus.COMPLETED)\
+     .group_by(Framework.name)\
+     .all()
+
     frameworks_maturity = []
-    frameworks = db.query(Framework).filter(Framework.is_active == True).all()
-    
-    for framework in frameworks:
-        total_controls = db.query(func.count(AssessmentControl.id)).join(Assessment).filter(
-            Assessment.framework_id == framework.id,
-            Assessment.status == AssessmentStatus.COMPLETED
-        ).scalar()
-        
-        implemented_controls = db.query(func.count(AssessmentControl.id)).join(Assessment).filter(
-            Assessment.framework_id == framework.id,
-            Assessment.status == AssessmentStatus.COMPLETED,
-            AssessmentControl.implementation_status == ControlImplementationStatus.IMPLEMENTED
-        ).scalar()
-        
+    for name, total_controls, implemented_controls in frameworks_maturity_query:
         maturity_score = 0
         if total_controls > 0:
             maturity_score = (implemented_controls / total_controls) * 100
         
         frameworks_maturity.append({
-            "framework": framework.name,
+            "framework": name,
             "maturity_score": round(maturity_score, 1),
             "total_controls": total_controls,
             "implemented_controls": implemented_controls
@@ -216,9 +212,8 @@ async def get_analyst_dashboard(
     ).order_by(Assessment.target_completion_date.asc()).limit(5).all()
     
     # Recent high-risk findings (last 7 days)
-    week_ago = datetime.utcnow() - timedelta(days=7)
     recent_high_risks = db.query(Risk).filter(
-        Risk.created_at >= week_ago,
+        Risk.created_at >= (func.now() - timedelta(days=7)),
         Risk.is_active == True,
         Risk.risk_level.in_(["HIGH", "CRITICAL"])
     ).order_by(desc(Risk.created_at)).limit(10).all()
@@ -245,7 +240,7 @@ async def get_analyst_dashboard(
     overdue_assigned = db.query(func.count(Task.id)).filter(
         Task.assigned_to_id == current_user.id,
         Task.is_active == True,
-        Task.due_date < datetime.utcnow(),
+        Task.due_date < func.now(),
         Task.status.in_([TaskStatus.OPEN, TaskStatus.IN_PROGRESS])
     ).scalar()
     
@@ -349,10 +344,13 @@ async def get_system_owner_dashboard(
                 })
     
     # Overdue items
-    overdue_tasks = db.query(Task).filter(
+    overdue_tasks = db.query(
+        Task,
+        (func.extract('epoch', func.now() - Task.due_date) / 86400).label('days_overdue')
+    ).filter(
         Task.assigned_to_id == current_user.id,
         Task.is_active == True,
-        Task.due_date < datetime.utcnow(),
+        Task.due_date < func.now(),
         Task.status.in_([TaskStatus.OPEN, TaskStatus.IN_PROGRESS])
     ).all()
     
@@ -360,12 +358,11 @@ async def get_system_owner_dashboard(
     recent_alerts = []
     
     # Add high-priority tasks assigned in last 7 days
-    week_ago = datetime.utcnow() - timedelta(days=7)
     new_high_priority = db.query(Task).filter(
         Task.assigned_to_id == current_user.id,
         Task.is_active == True,
         Task.priority.in_([TaskPriority.HIGH, TaskPriority.CRITICAL]),
-        Task.created_at >= week_ago
+        Task.created_at >= (func.now() - timedelta(days=7))
     ).all()
     
     for task in new_high_priority:
@@ -394,9 +391,9 @@ async def get_system_owner_dashboard(
                 "id": task.id,
                 "title": task.title,
                 "due_date": task.due_date.isoformat(),
-                "days_overdue": (datetime.utcnow() - task.due_date).days
+                "days_overdue": int(days_overdue)
             }
-            for task in overdue_tasks
+            for task, days_overdue in overdue_tasks
         ],
         "recent_alerts": sorted(recent_alerts, key=lambda x: x['created_at'], reverse=True)[:10]
     }

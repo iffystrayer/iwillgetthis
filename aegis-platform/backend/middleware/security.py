@@ -4,13 +4,15 @@ Implements comprehensive security controls including rate limiting,
 security headers, IP filtering, and request validation.
 """
 
-from fastapi import FastAPI, Request, Response, HTTPException, status
+from fastapi import FastAPI, Request, Response, HTTPException, status, Depends
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 import time
 import datetime
+from models.user import User
+from auth import get_current_admin_user
 import logging
 import asyncio
 import hashlib
@@ -530,35 +532,35 @@ class SecurityManager:
         """Create security management endpoints"""
         
         @self.app.post("/admin/security/block-ip")
-        async def block_ip(ip: str):
+        async def block_ip(ip: str, current_user: User = Depends(get_current_admin_user)):
             """Block an IP address"""
             self.middleware.block_ip(ip)
             return {"message": f"IP {ip} blocked successfully"}
         
         @self.app.post("/admin/security/unblock-ip")
-        async def unblock_ip(ip: str):
+        async def unblock_ip(ip: str, current_user: User = Depends(get_current_admin_user)):
             """Unblock an IP address"""
             self.middleware.unblock_ip(ip)
             return {"message": f"IP {ip} unblocked successfully"}
         
         @self.app.get("/admin/security/blocked-ips")
-        async def get_blocked_ips():
+        async def get_blocked_ips(current_user: User = Depends(get_current_admin_user)):
             """Get list of blocked IPs"""
             return {"blocked_ips": list(self.middleware.blocked_ips)}
         
         @self.app.get("/admin/security/suspicious-ips")
-        async def get_suspicious_ips():
+        async def get_suspicious_ips(current_user: User = Depends(get_current_admin_user)):
             """Get list of suspicious IPs"""
             return {"suspicious_ips": dict(self.middleware.suspicious_ips)}
         
         @self.app.post("/admin/security/set-allowlist")
-        async def set_ip_allowlist(allowed_ips: List[str]):
+        async def set_ip_allowlist(allowed_ips: List[str], current_user: User = Depends(get_current_admin_user)):
             """Set IP allowlist"""
             self.middleware.set_ip_allowlist(allowed_ips)
             return {"message": "IP allowlist updated successfully"}
         
         @self.app.delete("/admin/security/clear-allowlist")
-        async def clear_ip_allowlist():
+        async def clear_ip_allowlist(current_user: User = Depends(get_current_admin_user)):
             """Clear IP allowlist"""
             self.middleware.clear_ip_allowlist()
             return {"message": "IP allowlist cleared successfully"}
